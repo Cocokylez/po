@@ -1,0 +1,5 @@
+models/
+bin/
+mind/
+*.exe
+usb-coder.id
