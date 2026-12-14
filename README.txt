@@ -1,4 +1,20 @@
-Po (USB-Coder) - an offline coding helper that lives on this USB
+Po (USB-Coder) - an offline coding helper that lives on a USB stick
+
+INSTALL ON YOUR OWN USB
+  1. Download USB-Coder.exe from https://github.com/cocokylez/po/releases
+  2. Double-click it. If Windows says it protected your PC, click
+     More info, then Run anyway (Po isn't signed by a company).
+  3. Plug in a USB, pick it in the list and click Install. Po goes into a
+     USB-Coder folder on that USB and opens from there.
+  4. Po asks which models to download (internet needed once, about 8 GB).
+     The ticked ones suit most PCs; add the big model for strong PCs.
+  Needs Windows 10 or 11 (64-bit) and a USB of 16 GB or more (64 GB with
+  the big model), formatted as exFAT or NTFS. FAT32 fits only the small
+  model. You can delete the downloaded USB-Coder.exe afterwards.
+
+UPDATE
+  Quit Po, download the new USB-Coder.exe, run it and pick the same USB.
+  The app is replaced; models, memory and settings stay.
 
 START
   Double-click USB-Coder.exe. A small white box appears.
@@ -29,7 +45,8 @@ CHAT COMMANDS
   /forget <words>    delete memories and learned answers that match
 
 LEARNING
-  Po runs offline: it has no internet and never browses or downloads.
+  Po never browses the web. It goes online only when you ask it to
+  download its engine or models (right-click > Coding model...).
   Po learns from how you react to its answers. "thanks", "it works" or
   "salamat" mean good; "error", "wrong" or "doesn't compile" mean bad.
   Good code answers are saved in mind\examples.json and used as a guide
@@ -55,8 +72,8 @@ MODELS AND SPEED
   If the big model fails to start on a PC, Po remembers that PC and uses a
   lighter model there from then on.
   On a PC with an NVIDIA or AMD graphics card, Po uses the card by itself.
-  Built-in Intel graphics are used only if they pass the engine's check
-  (this laptop's don't); otherwise Po runs on the processor.
+  Built-in Intel graphics are used only if they pass the engine's check;
+  otherwise Po runs on the processor.
   On its first start on a PC, Po copies the model it uses to that PC, so
   later starts take seconds instead of minutes. The big model's first start
   on a PC can take several minutes.
@@ -66,3 +83,8 @@ MOVING TO A NEW USB
   can't hold files over 4 GB). Quit Po, copy the whole USB-Coder folder to
   the new USB, then open Po once from the new USB. The plug-in helper
   follows it from then on.
+
+BUILD FROM SOURCE
+  powershell -ExecutionPolicy Bypass -File Source\Build.ps1
+  builds USB-Coder.exe next to the Source folder, using the C# compiler
+  that comes with Windows. Source\Run-*.ps1 run the checks.

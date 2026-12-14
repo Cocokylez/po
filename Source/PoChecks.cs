@@ -23,7 +23,7 @@ public static class PoChecks
     {
         try
         {
-            Directory.CreateDirectory(args[0]); CheckView(args[0]); CheckMind(args[0]); CheckLearning(args[0]); CheckFiles(args[0]);
+            Directory.CreateDirectory(args[0]); CheckView(args[0]); CheckSetupViews(args[0]); CheckMind(args[0]); CheckLearning(args[0]); CheckFiles(args[0]);
             CheckAgent(args[0]).GetAwaiter().GetResult(); Console.WriteLine("All " + passed + " Po checks passed."); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -33,6 +33,42 @@ public static class PoChecks
     {
         Layout(view); var bitmap = new RenderTargetBitmap((int)Math.Ceiling(view.DesiredSize.Width), (int)Math.Ceiling(view.DesiredSize.Height), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(view); var image = new PngBitmapEncoder(); image.Frames.Add(BitmapFrame.Create(bitmap)); using (var output = File.Create(file)) image.Save(output);
+    }
+    static void Picture(FrameworkElement element, string file)
+    {
+        element.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); element.Arrange(new Rect(element.DesiredSize)); element.UpdateLayout();
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(element.DesiredSize.Width), (int)Math.Ceiling(element.DesiredSize.Height), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(element); var image = new PngBitmapEncoder(); image.Frames.Add(BitmapFrame.Create(bitmap)); using (var output = File.Create(file)) image.Save(output);
+    }
+    static void CheckSetupViews(string root)
+    {
+        var installer = new InstallerPanel();
+        Check(!installer.Install.IsEnabled && installer.Note.StartsWith("No USB found"), "with no USB plugged in, the installer says so and can't install");
+        installer.Refresh(new List<Installer.Target> {
+            new Installer.Target { Root = @"F:\", Label = "KINGSTON", Format = "exFAT", Removable = true, Free = 61800000000L },
+            new Installer.Target { Root = @"G:\", Label = "", Format = "FAT32", Removable = true, Free = 15200000000L } });
+        Picture(installer, Path.Combine(root, "installer.png"));
+        Check(installer.Selected.Root == @"F:\" && installer.Install.IsEnabled && installer.Note.Contains(@"F:\USB-Coder"), "the installer picks the first USB and says where Po goes");
+        installer.Drives.SelectedIndex = 1;
+        Check(installer.Note.Contains("FAT32"), "a FAT32 USB gets a warning that the bigger models won't fit");
+        installer.ShowNote("Po is open from that drive.", true); installer.Refresh(new List<Installer.Target> {
+            new Installer.Target { Root = @"F:\", Label = "KINGSTON", Format = "exFAT", Removable = true, Free = 61800000000L },
+            new Installer.Target { Root = @"G:\", Label = "", Format = "FAT32", Removable = true, Free = 15200000000L } });
+        Check(installer.Note == "Po is open from that drive.", "an install error stays visible while the drive list refreshes");
+        var app = new AppPaths(Path.Combine(root, "setup-usb")); Directory.CreateDirectory(Path.Combine(app.Root, "models"));
+        var fresh = new ModelSetupPanel(app, 61800000000L, false);
+        Picture(fresh, Path.Combine(root, "model-setup.png"));
+        Check(fresh.Choice.Coder && fresh.Choice.Small && !fresh.Choice.Big && fresh.Download.IsEnabled && fresh.Summary.StartsWith("Download 8.1 GB"), "a fresh USB gets the engine, 7B and small model ticked: 8.1 GB");
+        fresh.Big.IsChecked = true;
+        Check(fresh.Download.IsEnabled && fresh.Summary.StartsWith("Download 28.6 GB"), "ticking the big model adds it to the download");
+        var small = new ModelSetupPanel(app, 9000000000L, false); small.Small.IsChecked = true; small.Big.IsChecked = true;
+        Check(!small.Download.IsEnabled && small.Summary.Contains("Not enough space"), "a choice that doesn't fit can't be downloaded");
+        var fat = new ModelSetupPanel(app, 15200000000L, true);
+        Check(!fat.Coder.IsEnabled && !fat.Big.IsEnabled && fat.Choice.Small && !fat.Choice.Coder, "on a FAT32 USB only the small model can be picked");
+        File.WriteAllText(app.Model, "model"); Directory.CreateDirectory(Path.GetDirectoryName(app.Runtime)); File.WriteAllText(app.Runtime, "engine");
+        var installed = new ModelSetupPanel(app, 20000000000L, false);
+        Picture(installed, Path.Combine(root, "model-setup-installed.png"));
+        Check(installed.Coder.IsChecked == true && !installed.Coder.IsEnabled && !installed.Choice.Coder && installed.Choice.Small, "models already on the USB show as there and aren't downloaded again");
     }
     static void CheckView(string root)
     {

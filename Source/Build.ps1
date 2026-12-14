@@ -12,7 +12,7 @@ $compiler = Join-Path $framework 'csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'The Windows .NET Framework compiler is unavailable.' }
 $references = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Net.Http.dll','System.Web.Extensions.dll','Microsoft.CSharp.dll','System.Xaml.dll') | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
 $references += @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll') | ForEach-Object { '/reference:' + (Join-Path (Join-Path $framework 'WPF') $_) }
-$sources = @('USB-Coder.cs','Mind.cs','Personality.cs','Performance.cs','WindowStartup.cs','ResponsiveWork.cs','DeferredSaves.cs','ContextPlan.cs','ModelRequests.cs','AppSession.cs','ChatWindow.cs','PoView.cs','UsbFileTools.cs','FileAgent.cs','StreamApi.cs','ModifierShortcut.cs','Learning.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$sources = @('USB-Coder.cs','Mind.cs','Personality.cs','Performance.cs','WindowStartup.cs','ResponsiveWork.cs','DeferredSaves.cs','ContextPlan.cs','ModelRequests.cs','AppSession.cs','ChatWindow.cs','PoView.cs','UsbFileTools.cs','FileAgent.cs','StreamApi.cs','ModifierShortcut.cs','Learning.cs','Installer.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & $compiler /nologo /noconfig /codepage:65001 /target:winexe /optimize+ /platform:anycpu "/out:$OutputPath" @references @sources
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 Write-Output 'Built USB-Coder.exe'

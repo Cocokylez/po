@@ -19,8 +19,8 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Po")]
-[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.8.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.9.0.0")]
 
 namespace UsbCoder
 {
@@ -46,6 +46,9 @@ namespace UsbCoder
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             bool watch = args.Contains("--watch");
             bool preview = args.Contains("--preview");
+            // Opened from this PC's Windows drive and not from inside a Po folder: this is the downloaded
+            // copy, so it offers to install Po on a USB instead of running from here.
+            if (args.Length == 0 && Installer.ShouldOffer(AppDomain.CurrentDomain.BaseDirectory)) { Installer.Run(System.Reflection.Assembly.GetExecutingAssembly().Location); return; }
             string wakeName = preview ? @"Local\USB-Coder-Preview-Show" : @"Local\USB-Coder-Window-Show";
             if (args.Contains("--enable-notifications"))
             {
@@ -79,7 +82,7 @@ namespace UsbCoder
                 {
                     using (var wake = new WindowWakeup(wakeName))
                     {
-                        StartupDiagnostics.Write("Po 1.8 opening " + (preview ? "preview" : "chat window"));
+                        StartupDiagnostics.Write("Po 1.9 opening " + (preview ? "preview" : "chat window"));
                         var paths = new AppPaths(AppDomain.CurrentDomain.BaseDirectory);
                         using (IModelHost host = preview ? (IModelHost)new PreviewHost() : new ModelHost(paths))
                         {
@@ -104,8 +107,8 @@ namespace UsbCoder
         public string Exe { get { return Path.Combine(Root, "USB-Coder.exe"); } }
         public string Marker { get { return Path.Combine(Root, "usb-coder.id"); } }
         public string Runtime { get { return Path.Combine(Root, "bin", "llamafile.exe"); } }
-        // models\coder.gguf is the original single model; Po now prefers small.gguf and, on PCs with
-        // enough memory, big.gguf, and falls back to coder.gguf when neither is there.
+        // models\coder.gguf is the standard 7B model for most PCs, small.gguf the 4B for low-memory PCs
+        // and big.gguf the model for strong PCs; ModelChoice picks one per PC.
         public string Model { get { return Path.Combine(Root, "models", "coder.gguf"); } }
         public string SmallModel { get { return Path.Combine(Root, "models", "small.gguf"); } }
         public string BigModel { get { return Path.Combine(Root, "models", "big.gguf"); } }
@@ -331,7 +334,7 @@ namespace UsbCoder
             cancel.ThrowIfCancellationRequested();
             paths.EnsureMind();
             if (Ready) return;
-            if (!paths.HasModel) throw new InvalidOperationException("Right-click Po and choose Coding model... while online, or add bin\\llamafile.exe and models\\small.gguf to this folder.");
+            if (!paths.HasModel) throw new InvalidOperationException("Po has no engine or model yet. Right-click Po and choose Coding model... while online to download them.");
             Stop();
             string chosen = ModelFile; bool bigModel = chosen == paths.BigModel;
             status(bigModel ? "Loading the big model from the USB (the first start on a PC can take a few minutes)..." : "Loading your offline model from the USB...");
@@ -460,9 +463,10 @@ namespace UsbCoder
         public const string RuntimeUrl = "https://github.com/mozilla-ai/llamafile/releases/download/0.10.7/llamafile-0.10.7";
         public const long RuntimeSize = 367091253L;
         public const string RuntimeHash = "fc6c53ebb362257d3a87df0c20e424381b16bf0d790e4e25aa64e32adfe3e9a5";
+        public const string CoderRepo = "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", CoderFile = "qwen2.5-coder-7b-instruct-q4_k_m.gguf";
         public const string SmallRepo = "ggml-org/Qwen3.5-4B-GGUF", SmallFile = "Qwen3.5-4B-Q4_K_M.gguf";
         public const string BigRepo = "ggml-org/Qwen3.6-35B-A3B-GGUF", BigFile = "Qwen3.6-35B-A3B-Q4_K_M.gguf";
-        public static async Task SetupAsync(AppPaths paths, bool both, IProgress<string> status, CancellationToken token)
+        public static async Task SetupAsync(AppPaths paths, ModelChoiceSet choice, IProgress<string> status, CancellationToken token)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(paths.Runtime));
             Directory.CreateDirectory(Path.GetDirectoryName(paths.Model));
@@ -470,15 +474,18 @@ namespace UsbCoder
             {
                 http.Timeout = TimeSpan.FromHours(6);
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("USB-Coder/1.0");
+                var info = new Dictionary<string, string>();
                 if (!File.Exists(paths.Runtime))
                 {
                     status.Report("Downloading the official llamafile 0.10.7 engine with graphics card support...");
                     await FetchAsync(http, RuntimeUrl, paths.Runtime, "Runtime", RuntimeSize, RuntimeHash, status, token);
+                    info["Runtime"] = "Runtime: llamafile 0.10.7 (full build, with graphics card support)\r\nSHA256: " + RuntimeHash + "\r\n";
                 }
-                var info = new StringBuilder("Runtime: llamafile 0.10.7 (full build, with graphics card support)\r\n");
-                info.Append(await FetchModelAsync(http, SmallRepo, SmallFile, paths.SmallModel, "Small model", status, token));
-                if (both) info.Append(await FetchModelAsync(http, BigRepo, BigFile, paths.BigModel, "Big model", status, token));
-                File.WriteAllText(Path.Combine(paths.Mind, "model-info.txt"), info.ToString());
+                if (choice.Coder) info["Coder model"] = await FetchModelAsync(http, CoderRepo, CoderFile, paths.Model, "Coder model", status, token);
+                if (choice.Small) info["Small model"] = await FetchModelAsync(http, SmallRepo, SmallFile, paths.SmallModel, "Small model", status, token);
+                if (choice.Big) info["Big model"] = await FetchModelAsync(http, BigRepo, BigFile, paths.BigModel, "Big model", status, token);
+                Directory.CreateDirectory(paths.Mind);
+                ModelInfo.Merge(Path.Combine(paths.Mind, "model-info.txt"), info);
             }
         }
         static async Task<string> FetchModelAsync(HttpClient http, string repo, string filename, string target, string label, IProgress<string> status, CancellationToken token)
@@ -491,6 +498,8 @@ namespace UsbCoder
             string expectedHash = Convert.ToString(lfs["sha256"]); long size = Convert.ToInt64(lfs["size"]);
             var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(target)));
             bool present = File.Exists(target) && new FileInfo(target).Length == size;
+            if (!present && size > ModelSetup.Fat32MaxFile && ModelSetup.IsFat32(target))
+                throw new IOException("This USB is formatted as FAT32, which can't hold files over 4 GB like the " + label.ToLowerInvariant() + ". Reformat it as exFAT to use it.");
             if (!present && drive.AvailableFreeSpace < size + 268435456L)
                 throw new IOException("Not enough space on " + drive.Name + " for the " + label.ToLowerInvariant() + ": it needs " + (size / 1e9).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB.");
             await FetchAsync(http, "https://huggingface.co/" + repo + "/resolve/" + revision + "/" + filename, target, label, size, expectedHash, status, token);
@@ -533,6 +542,29 @@ namespace UsbCoder
             token.ThrowIfCancellationRequested();
             if (File.Exists(file)) File.Delete(file);
             File.Move(part, file);
+        }
+    }
+
+    // mind\model-info.txt lists the engine and each model with its source and checksum. A download
+    // replaces only the blocks it fetched, so getting the big model later keeps the others' lines.
+    public static class ModelInfo
+    {
+        static readonly string[] Order = { "Runtime", "Coder model", "Small model", "Big model" };
+        public static void Merge(string file, Dictionary<string, string> fresh)
+        {
+            var blocks = new Dictionary<string, string>();
+            if (File.Exists(file))
+            {
+                string current = null;
+                foreach (string line in File.ReadAllLines(file))
+                {
+                    int colon = line.IndexOf(':'); string key = colon > 0 ? line.Substring(0, colon) : "";
+                    if (Order.Contains(key)) { current = key; blocks[key] = ""; }
+                    if (current != null) blocks[current] += line + "\r\n";
+                }
+            }
+            foreach (var pair in fresh) blocks[pair.Key] = pair.Value;
+            File.WriteAllText(file, string.Concat(Order.Where(blocks.ContainsKey).Select(k => blocks[k])));
         }
     }
 

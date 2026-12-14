@@ -60,6 +60,35 @@ public static class SpeedChecks
         Check(EnginePerformance.LoadMode(1073741824L, 8589934592UL) == "none" && EnginePerformance.LoadMode(5368709120L, 4294967296UL) == "mmap", "RAM loading is used only with sufficient memory, preserving the same model in both modes");
         Console.WriteLine("Detected CPU: logical=" + Environment.ProcessorCount + ", physical=" + EnginePerformance.PhysicalCores());
         CheckModelChoice(root);
+        CheckInstaller(root);
+    }
+    static void CheckInstaller(string root)
+    {
+        string downloads = Path.Combine(root, "downloads"); Directory.CreateDirectory(downloads);
+        if (string.Equals(Path.GetPathRoot(Path.GetFullPath(downloads)), Installer.SystemRoot, StringComparison.OrdinalIgnoreCase))
+            Check(Installer.ShouldOffer(downloads), "the downloaded app, opened outside a Po folder on the Windows drive, offers to install itself");
+        Directory.CreateDirectory(Path.Combine(downloads, "mind"));
+        Check(!Installer.ShouldOffer(downloads) && !Installer.ShouldOffer(@"Z:\Po"), "a Po folder, or any drive but the Windows one, runs Po itself instead of the installer");
+        string source = Path.Combine(root, "downloaded.exe"); File.WriteAllText(source, "app v1");
+        string usb = Path.Combine(root, "usb"), models = Path.Combine(usb, "USB-Coder", "models"); Directory.CreateDirectory(models); File.WriteAllText(Path.Combine(models, "coder.gguf"), "model");
+        string exe = Installer.Install(source, usb);
+        Check(exe == Path.Combine(usb, "USB-Coder", "USB-Coder.exe") && File.ReadAllText(exe) == "app v1" && File.Exists(Path.Combine(models, "coder.gguf")), "the installer copies Po into USB-Coder on the USB and keeps models already there");
+        File.WriteAllText(source, "app v2"); Installer.Install(source, usb);
+        Check(File.ReadAllText(exe) == "app v2", "installing again updates Po in place");
+        bool told = false;
+        using (new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.None)) { try { Installer.Install(source, usb); } catch (IOException ex) { told = ex.Message.Contains("Quit it there"); } }
+        Check(told, "while Po is open from that USB, the installer says to quit it first");
+        Check(Installer.Drives().All(d => !string.Equals(d.Root, Installer.SystemRoot, StringComparison.OrdinalIgnoreCase)), "the installer never offers the Windows drive");
+        var roomy = ModelSetup.Defaults(23300000000L, false, false, false, false); var tight = ModelSetup.Defaults(6000000000L, false, false, false, false);
+        var tiny = ModelSetup.Defaults(4000000000L, false, false, false, false); var fat = ModelSetup.Defaults(23300000000L, true, false, false, false);
+        Check(roomy.Coder && roomy.Small && !roomy.Big && tight.Coder && !tight.Small && !tiny.Coder && tiny.Small && !fat.Coder && fat.Small && !fat.Big, "the download window ticks the 7B and small models that fit, never the big one, and nothing over 4 GB on FAT32");
+        Check(!ModelSetup.Defaults(23300000000L, false, true, true, true).Any, "nothing is ticked when the models are already on the USB");
+        var app = new AppPaths(Path.Combine(root, "setup-app")); Directory.CreateDirectory(Path.Combine(app.Root, "models")); File.WriteAllText(app.Model, "model");
+        Check(ModelSetup.Needed(app, new ModelChoiceSet { Coder = true, Big = true }) == ModelSetup.EngineBytes + ModelSetup.BigBytes, "only files missing from the USB count toward the download size");
+        string info = Path.Combine(root, "model-info.txt");
+        File.WriteAllText(info, "Runtime: x\r\nSHA256: r\r\nCoder model: a b\r\nCommit: c\r\nSHA256: s\r\n");
+        ModelInfo.Merge(info, new Dictionary<string, string> { { "Big model", "Big model: q w\r\nCommit: e\r\nSHA256: t\r\n" } });
+        Check(File.ReadAllText(info) == "Runtime: x\r\nSHA256: r\r\nCoder model: a b\r\nCommit: c\r\nSHA256: s\r\nBig model: q w\r\nCommit: e\r\nSHA256: t\r\n", "downloading one model later keeps the other models' lines in model-info.txt");
     }
     static void CheckModelChoice(string root)
     {

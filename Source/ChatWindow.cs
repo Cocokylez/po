@@ -157,12 +157,13 @@ namespace UsbCoder
                 var loaded = await initialization; if (closing) return;
                 ApplySession(loaded);
                 if (!busy) SetStatus("Ready");
-                if (!preview && !busy)
+                // A fresh install has no engine or model yet, so Po offers the download straight away.
+                if (!preview && !busy && host is ModelHost && !paths.HasModel)
                 {
-                    warmupCancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); var token = warmupCancel.Token;
-                    warmup = Task.Run(async delegate { await stoppingModel; if (paths.HasModel) await host.EnsureReadyAsync(PostStatus, token); }, token);
-                    ObserveWarmup(warmup);
+                    await DownloadAsync();
+                    if (!closing && !busy && !paths.HasModel) { modelHint = true; view.ShowOutput("Po has no model yet. Right-click > Coding model... to download it (internet needed once)."); }
                 }
+                else if (!preview && !busy) StartWarmup();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!closing) ShowError(ex.Message); }
@@ -389,12 +390,21 @@ namespace UsbCoder
             if (W.MessageBox.Show(this, "Open Po automatically whenever this USB is plugged into this PC?\n\nA small helper runs on this Windows account and only opens the exact Po on your enrolled USB. You can turn it off from the Po menu or the helper's tray icon.", "Po plug-in", W.MessageBoxButton.YesNo, W.MessageBoxImage.Question) != W.MessageBoxResult.Yes) return;
             await RunOperationAsync(async token => { await Task.Run(() => UsbWatcher.InstallAsync(paths), token); SetStatus("Done - Po opens next time you plug in"); });
         }
+        bool modelHint;
+        void StartWarmup()
+        {
+            if (closing || (warmup != null && !warmup.IsCompleted)) return;
+            warmupCancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); var token = warmupCancel.Token;
+            warmup = Task.Run(async delegate { await stoppingModel; if (paths.HasModel) await host.EnsureReadyAsync(PostStatus, token); }, token);
+            ObserveWarmup(warmup);
+        }
         async Task DownloadAsync()
         {
             if (busy) return;
-            var choice = W.MessageBox.Show(this, "Download Po's coding models?\n\nYes: small (3 GB) and big (20.5 GB). Po uses the big one on PCs with enough memory.\nNo: small model only (3 GB)\nCancel: keep the current models", "Po coding models", W.MessageBoxButton.YesNoCancel, W.MessageBoxImage.Question);
-            if (choice == W.MessageBoxResult.Cancel) return;
-            await RunOperationAsync(async token => { await CancelReflectionAsync(token); BackgroundWork.Cancel(warmupCancel); warmup = null; QueueModelStop(); await StartupLatch.WaitAsync(stoppingModel, token); await Task.Run(() => Downloads.SetupAsync(paths, choice == W.MessageBoxResult.Yes, new WorkerProgress(PostStatus), token), token); SetStatus("Model ready"); });
+            var choice = ModelSetupWindow.Ask(this, paths);
+            if (choice == null) return;
+            await RunOperationAsync(async token => { await CancelReflectionAsync(token); BackgroundWork.Cancel(warmupCancel); warmup = null; QueueModelStop(); await StartupLatch.WaitAsync(stoppingModel, token); await Task.Run(() => Downloads.SetupAsync(paths, choice, new WorkerProgress(PostStatus), token), token); SetStatus("Model ready"); });
+            if (!closing && paths.HasModel) { if (modelHint) { modelHint = false; view.ShowOutput(""); } StartWarmup(); }
         }
     }
 }
