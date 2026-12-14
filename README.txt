@@ -88,3 +88,8 @@ BUILD FROM SOURCE
   powershell -ExecutionPolicy Bypass -File Source\Build.ps1
   builds USB-Coder.exe next to the Source folder, using the C# compiler
   that comes with Windows. Source\Run-*.ps1 run the checks.
+
+LICENSE
+  Po is free to use, copy, change and share under the MIT license (see
+  the LICENSE file). The engine and models Po downloads keep their own
+  licenses, listed on their GitHub and Hugging Face pages.
