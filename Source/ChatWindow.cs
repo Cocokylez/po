@@ -157,6 +157,12 @@ namespace UsbCoder
                 var loaded = await initialization; if (closing) return;
                 ApplySession(loaded);
                 if (!busy) SetStatus("Ready");
+                if (!preview)
+                {
+                    BackgroundWork.Observe(Task.Run((Action)Updates.CleanTemp));
+                    string notice = await storage.Run(() => Updates.TakeNotice(paths.Mind));
+                    if (notice != null && !closing) view.ShowOutput(notice);
+                }
                 // A fresh install has no engine or model yet, so Po offers the download straight away.
                 if (!preview && !busy && host is ModelHost && !paths.HasModel)
                 {
@@ -189,7 +195,7 @@ namespace UsbCoder
             Item("Memory and personality", () => RunCommandAsync("/memory"), false, ready);
             Item("Open mind folder", () => OpenFolderAsync(paths.Mind), false, ready); Item("Open saved replies", () => OpenFolderAsync(paths.Outputs), false, ready);
             ActionItem("Remove attached file", delegate { attachment = ""; attachmentName = ""; view.SetAttachment(""); }, false, ready);
-            menu.Items.Add(new C.Separator()); Item("Coding model...", DownloadAsync, false, ready); Item("Open Po when USB is plugged in...", EnableHelperAsync, false, ready);
+            menu.Items.Add(new C.Separator()); Item("Coding model...", DownloadAsync, false, ready); Item("Check for updates...", CheckUpdatesAsync, false, ready); Item("Open Po when USB is plugged in...", EnableHelperAsync, false, ready);
             Item("Stop opening Po on plug-in", () => RunOperationAsync(async token => { await BackgroundWork.WaitAsync(Task.Run((Action)UsbWatcher.Disable, token), token); SetStatus("Plug-in opening turned off"); }), false, ready);
             menu.Items.Add(new C.Separator()); ActionItem("Hide Po", HideToTray, true, true); ActionItem("Quit Po", Close, true, true);
         }
@@ -397,6 +403,24 @@ namespace UsbCoder
             warmupCancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); var token = warmupCancel.Token;
             warmup = Task.Run(async delegate { await stoppingModel; if (paths.HasModel) await host.EnsureReadyAsync(PostStatus, token); }, token);
             ObserveWarmup(warmup);
+        }
+        // Right-click > Check for updates...: the only time Po contacts GitHub, and only on request.
+        async Task CheckUpdatesAsync()
+        {
+            if (busy) return;
+            ReleaseInfo release = null; bool checkedOnline = false;
+            await RunOperationAsync(async token => { SetStatus("Checking for updates"); release = await Updates.LatestAsync(token); checkedOnline = true; });
+            if (closing || !checkedOnline) return;
+            var current = Updates.Current;
+            if (release == null || !Updates.IsNewer(release.Version, current))
+            { W.MessageBox.Show(this, "You have the newest Po (" + Updates.Show(current) + ").", "Po", W.MessageBoxButton.OK, W.MessageBoxImage.Information); return; }
+            if (W.MessageBox.Show(this, "Po " + Updates.Show(release.Version) + " is available. You have " + Updates.Show(current) + ".\n\nDownload it from GitHub and update now? Po closes and opens again; your chats, memory and models stay.",
+                "Update Po", W.MessageBoxButton.YesNo, W.MessageBoxImage.Question) != W.MessageBoxResult.Yes) return;
+            string downloaded = null, exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            await RunOperationAsync(async token => { downloaded = await Updates.DownloadAsync(release, exe, new Progress<string>(SetStatus), token); });
+            if (closing || downloaded == null) return;
+            Updates.StartFinish(downloaded, exe, Process.GetCurrentProcess().Id);
+            SetStatus("Updating"); Close();
         }
         async Task DownloadAsync()
         {

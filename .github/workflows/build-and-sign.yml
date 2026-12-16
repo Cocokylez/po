@@ -1,0 +1,131 @@
+# Builds Po from this repository's source on a GitHub-hosted Windows runner and runs all of Po's
+# checks, on every push to main. For a version tag (v1.9.1 and so on) it also puts the app on a draft
+# release for the maintainer to publish: signed by SignPath once SignPath is set up (each signing
+# request waits for the maintainer's approval in SignPath), unsigned until then. Setup:
+# .github/signpath/README.md
+name: Build, check and sign Po
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  actions: read     # SignPath downloads the build artifact through GitHub
+  contents: write   # create the draft release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v7
+
+      - name: Build USB-Coder.exe from source
+        id: build
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File Source\Build.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+          $info = (Get-Item USB-Coder.exe).VersionInfo
+          $assembly = [regex]::Match((Get-Content -Raw Source\USB-Coder.cs), 'AssemblyVersion\("([^"]+)"\)').Groups[1].Value
+          "Built $($info.ProductName) $($info.ProductVersion)"
+          if ($info.ProductName -ne 'Po') { throw 'The app must have product name Po (AssemblyProduct in Source\USB-Coder.cs).' }
+          if ($assembly -ne $info.ProductVersion) { throw "AssemblyVersion ($assembly) and AssemblyFileVersion ($($info.ProductVersion)) in Source\USB-Coder.cs must match." }
+          "version=$($info.ProductVersion)" >> $env:GITHUB_OUTPUT
+
+      - name: Check the version matches the tag
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          $parts = @($env:GITHUB_REF_NAME.TrimStart('v').Split('.'))
+          while ($parts.Count -lt 4) { $parts += '0' }
+          $want = $parts -join '.'
+          if ($env:VERSION -ne $want) { throw "Tag $env:GITHUB_REF_NAME needs version $want in Source\USB-Coder.cs, but the app says $env:VERSION." }
+          "Version $env:VERSION matches tag $env:GITHUB_REF_NAME"
+
+      - name: Run Po's checks
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($suite in 'Run-Checks', 'Run-PoChecks', 'Run-SpeedChecks', 'Run-StartupChecks', 'Run-ResponsivenessChecks', 'Run-ModelRequestChecks', 'Run-RequestFlowChecks') {
+            "::group::$suite"
+            powershell -NoProfile -ExecutionPolicy Bypass -File "Source\$suite.ps1"
+            if ($LASTEXITCODE -ne 0) { $failed += $suite }
+            '::endgroup::'
+          }
+          if ($failed.Count) { throw "These checks failed: $($failed -join ', ')" }
+          'All of Po''s checks passed.'
+
+      - name: Upload the unsigned app
+        id: upload-unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: USB-Coder-unsigned
+          path: USB-Coder.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath (approve the request in SignPath)
+        if: env.SIGNPATH_READY == 'true' && (env.RELEASE == 'true' || github.event_name == 'workflow_dispatch')
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'po' }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+          parameters: |
+            version: ${{ toJSON(steps.build.outputs.version) }}
+
+      - name: Check the signature
+        id: signed
+        if: env.SIGNPATH_READY == 'true' && (env.RELEASE == 'true' || github.event_name == 'workflow_dispatch')
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem signed -Recurse -Filter USB-Coder.exe | Select-Object -First 1
+          if (-not $exe) { throw 'SignPath returned no USB-Coder.exe.' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+          "Signature: $($sig.Status), signed by $($sig.SignerCertificate.Subject)"
+          if ($env:SIGNING_POLICY -notlike '*test*' -and $sig.Status -ne 'Valid') { throw 'The signed app does not have a valid signature.' }
+          "exe=$($exe.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Keep the signed app with this run
+        if: steps.signed.outputs.exe != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: USB-Coder-signed
+          path: ${{ steps.signed.outputs.exe }}
+          if-no-files-found: error
+
+      - name: Put the app on a draft release
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SIGNED_EXE: ${{ steps.signed.outputs.exe }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $exe = if ($env:SIGNED_EXE) { $env:SIGNED_EXE } else { (Get-Item USB-Coder.exe).FullName }
+          $notes = Get-Content -Raw .github/release-notes.md
+          if (-not $env:SIGNED_EXE) { $notes = "**Not signed yet:** PCs with Smart App Control on may block this version.`n`n" + $notes }
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\notes.md" -Value $notes -Encoding utf8
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME $exe --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME $exe --draft --verify-tag --title "Po $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file "$env:RUNNER_TEMP\notes.md"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not put the app on the release.' }
+          "Po is on release $env:GITHUB_REF_NAME $(if ($env:SIGNED_EXE) { '(signed)' } else { '(not signed)' }). Check it, then publish it on GitHub."

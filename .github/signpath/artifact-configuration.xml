@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Po's artifact configuration for SignPath: paste it as the project's default artifact
+     configuration. The workflow uploads a zip holding only USB-Coder.exe and passes the app's
+     version (for example 1.9.1.0) as the "version" parameter. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="USB-Coder.exe" product-name="Po" product-version="${version}" file-version="${version}" original-filename="USB-Coder.exe">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

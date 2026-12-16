@@ -3,7 +3,8 @@ Po (USB-Coder) - an offline coding helper that lives on a USB stick
 INSTALL ON YOUR OWN USB
   1. Download USB-Coder.exe from https://github.com/cocokylez/po/releases
   2. Double-click it. If Windows says it protected your PC, click
-     More info, then Run anyway (Po isn't signed by a company).
+     More info, then Run anyway. If Smart App Control blocks it, there is
+     no Run anyway: see SMART APP CONTROL below.
   3. Plug in a USB, pick it in the list and click Install. Po goes into a
      USB-Coder folder on that USB and opens from there.
   4. Po asks which models to download (internet needed once, about 8 GB).
@@ -13,8 +14,20 @@ INSTALL ON YOUR OWN USB
   model. You can delete the downloaded USB-Coder.exe afterwards.
 
 UPDATE
-  Quit Po, download the new USB-Coder.exe, run it and pick the same USB.
-  The app is replaced; models, memory and settings stay.
+  Right-click Po > Check for updates... Po asks GitHub for its newest
+  version and, if you say yes, downloads and checks it, closes, and opens
+  again updated. Chats, memory, models and settings stay; the old app is
+  kept in mind\backups\USB-Coder-before-update.exe.
+  Po 1.9 and older don't have this yet: quit Po, download the new
+  USB-Coder.exe, run it and pick the same USB.
+
+SMART APP CONTROL
+  On Windows 11 PCs with Smart App Control on, Windows can block apps
+  that aren't signed, with no Run anyway button. Po 1.9 isn't signed yet,
+  so on those PCs either:
+  - wait for a signed release (see CODE SIGNING POLICY), or
+  - turn Smart App Control off in Windows Security > App & browser
+    control > Smart App Control settings. This lowers the PC's protection.
 
 START
   Double-click USB-Coder.exe. A small white box appears.
@@ -45,8 +58,9 @@ CHAT COMMANDS
   /forget <words>    delete memories and learned answers that match
 
 LEARNING
-  Po never browses the web. It goes online only when you ask it to
-  download its engine or models (right-click > Coding model...).
+  Po never browses the web. It goes online only when you ask it to:
+  to download its engine or models (right-click > Coding model...) or to
+  check for updates (right-click > Check for updates...).
   Po learns from how you react to its answers. "thanks", "it works" or
   "salamat" mean good; "error", "wrong" or "doesn't compile" mean bad.
   Good code answers are saved in mind\examples.json and used as a guide
@@ -84,12 +98,33 @@ MOVING TO A NEW USB
   the new USB, then open Po once from the new USB. The plug-in helper
   follows it from then on.
 
+REMOVE PO
+  Po doesn't install into Windows: it runs from the USB. To remove it:
+  1. Quit Po (right-click > Quit Po).
+  2. If Po opens on plug-in, right-click Po > Stop opening Po on plug-in,
+     then delete %LOCALAPPDATA%\USB-Coder-Helper on that PC.
+  3. On each PC where Po ran, delete %LOCALAPPDATA%\Po (Po's copy of the
+     model it uses, up to 21 GB) and %USERPROFILE%\.llamafile (the
+     engine's graphics files).
+  4. Delete the USB-Coder folder from the USB. This deletes your chats
+     and memory too.
+
 BUILD FROM SOURCE
   powershell -ExecutionPolicy Bypass -File Source\Build.ps1
   builds USB-Coder.exe next to the Source folder, using the C# compiler
-  that comes with Windows. Source\Run-*.ps1 run the checks.
+  that comes with Windows. Source\Run-*.ps1 run the checks. On a PC with
+  Smart App Control on, Windows may block a build you make yourself,
+  because it isn't signed.
 
 LICENSE
   Po is free to use, copy, change and share under the MIT license (see
   the LICENSE file). The engine and models Po downloads keep their own
   licenses, listed on their GitHub and Hugging Face pages.
+
+CODE SIGNING POLICY
+  Free code signing provided by SignPath.io (https://about.signpath.io),
+  certificate by SignPath Foundation (https://signpath.org).
+  Signing starts with the first release after SignPath Foundation accepts
+  Po; Po 1.9 and earlier aren't signed. Only USB-Coder.exe is signed, and
+  only when GitHub Actions built it from this code. Team roles and privacy
+  policy: CODE_SIGNING.md

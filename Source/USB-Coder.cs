@@ -19,8 +19,10 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Po")]
-[assembly: System.Reflection.AssemblyVersion("1.9.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.9.0.0")]
+[assembly: System.Reflection.AssemblyProduct("Po")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 Cocokylez")]
+[assembly: System.Reflection.AssemblyVersion("1.9.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.9.1.0")]
 
 namespace UsbCoder
 {
@@ -44,6 +46,12 @@ namespace UsbCoder
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            // A Po that Check for updates downloaded: it replaces the Po given in its arguments, then opens it.
+            if (args.Length > 0 && args[0] == Updates.FinishArgument)
+            {
+                if (args.Length >= 3) Updates.Finish(System.Reflection.Assembly.GetExecutingAssembly().Location, args[1], args[2]);
+                return;
+            }
             bool watch = args.Contains("--watch");
             bool preview = args.Contains("--preview");
             // Opened from this PC's Windows drive and not from inside a Po folder: this is the downloaded
@@ -82,7 +90,7 @@ namespace UsbCoder
                 {
                     using (var wake = new WindowWakeup(wakeName))
                     {
-                        StartupDiagnostics.Write("Po 1.9 opening " + (preview ? "preview" : "chat window"));
+                        StartupDiagnostics.Write("Po " + System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + " opening " + (preview ? "preview" : "chat window"));
                         var paths = new AppPaths(AppDomain.CurrentDomain.BaseDirectory);
                         using (IModelHost host = preview ? (IModelHost)new PreviewHost() : new ModelHost(paths))
                         {

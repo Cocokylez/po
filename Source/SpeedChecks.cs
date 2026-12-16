@@ -61,6 +61,39 @@ public static class SpeedChecks
         Console.WriteLine("Detected CPU: logical=" + Environment.ProcessorCount + ", physical=" + EnginePerformance.PhysicalCores());
         CheckModelChoice(root);
         CheckInstaller(root);
+        CheckUpdates(root);
+    }
+    static bool Throws(Action action) { try { action(); return false; } catch (Exception) { return true; } }
+    static void CheckUpdates(string root)
+    {
+        string sha = new string('a', 64);
+        string json = "{\"tag_name\":\"v1.9.1\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/cocokylez/po/releases/tag/v1.9.1\",\"assets\":[{\"name\":\"USB-Coder.exe\",\"size\":256000,\"digest\":\"sha256:" + sha + "\",\"browser_download_url\":\"https://github.com/Cocokylez/po/releases/download/v1.9.1/USB-Coder.exe\"}]}";
+        var release = Updates.Parse(json);
+        Check(release.Version == new Version(1, 9, 1, 0) && release.Size == 256000 && release.Sha256 == sha && release.Url.EndsWith("/v1.9.1/USB-Coder.exe"), "the update check reads Po's newest release, its size and its GitHub checksum");
+        Check(Throws(() => Updates.Parse(json.Replace("https://github.com/Cocokylez/po/", "https://example.com/Cocokylez/po/"))) && Throws(() => Updates.Parse(json.Replace("https://github.com/Cocokylez/po/", "https://github.com/someone/po/"))), "updates come only from Po's own GitHub releases");
+        Check(Throws(() => Updates.Parse(json.Replace("\"digest\":\"sha256:" + sha + "\",", ""))), "an update without a GitHub checksum is refused");
+        Check(Throws(() => Updates.Parse(json.Replace("USB-Coder.exe\",\"size", "Other.exe\",\"size"))) && Throws(() => Updates.Parse(json.Replace("v1.9.1\",\"draft", "latest\",\"draft"))), "a release without USB-Coder.exe, or with an odd name, is refused");
+        Check(Updates.IsNewer(Updates.ParseTag("v1.9.1"), new Version(1, 9, 0, 0)) && Updates.IsNewer(Updates.ParseTag("v1.10"), new Version(1, 9, 1, 0)) && !Updates.IsNewer(Updates.ParseTag("v1.9"), new Version(1, 9, 0, 0))
+            && Updates.Show(new Version(1, 9, 0, 0)) == "1.9" && Updates.Show(new Version(1, 9, 1, 0)) == "1.9.1", "versions compare by number (1.10 is newer than 1.9) and show the way releases are tagged");
+        string app = typeof(Updates).Assembly.Location, cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        Check(Updates.Verify(app, Updates.Current, app) == null && Updates.Verify(app, new Version(9, 9, 9, 0), app) != null && Updates.Verify(cmd, Updates.Current, app).Contains("isn't Po"), "a download must be Po of the release's version");
+        Check(Authenticode.Check(app).State == SignatureState.NotSigned, "an unsigned Po reads as not signed");
+        string programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string signed = new[] { Path.Combine(programs, "Git", "cmd", "git.exe"), Path.Combine(programs, "PowerShell", "7", "pwsh.exe"), Path.Combine(programs, "GitHub CLI", "gh.exe") }.FirstOrDefault(File.Exists);
+        var good = signed == null ? null : Authenticode.Check(signed);
+        if (good != null && good.State == SignatureState.Valid)
+        {
+            string tampered = Path.Combine(root, "tampered.exe"); var bytes = File.ReadAllBytes(signed); bytes[bytes.Length / 2] ^= 0xFF; File.WriteAllBytes(tampered, bytes);
+            Check(good.Subject.Length > 0 && Authenticode.Check(tampered).State == SignatureState.Invalid, "a signed program reads as valid with its publisher, and a changed copy reads as invalid");
+        }
+        else Console.WriteLine("SKIP signature checks: no signed program found on this PC");
+        string usb = Path.Combine(root, "update-usb", "USB-Coder"), target = Path.Combine(usb, "USB-Coder.exe"), source = Path.Combine(root, "update-new.exe");
+        Directory.CreateDirectory(Path.Combine(usb, "mind")); File.WriteAllText(target, "old app"); File.Copy(app, source, true);
+        Updates.Apply(source, target);
+        Check(File.ReadAllBytes(target).SequenceEqual(File.ReadAllBytes(app)) && File.ReadAllText(Path.Combine(usb, "mind", "backups", "USB-Coder-before-update.exe")) == "old app", "an update replaces USB-Coder.exe on the USB and keeps the old app in mind\\backups");
+        Check(Updates.TakeNotice(Path.Combine(usb, "mind")) == "Po updated to " + Updates.Show(Updates.Current) + "." && Updates.TakeNotice(Path.Combine(usb, "mind")) == null, "the updated Po says once which version it is now");
+        string stray = Path.Combine(root, "not-po"); Directory.CreateDirectory(stray); File.WriteAllText(Path.Combine(stray, "USB-Coder.exe"), "x");
+        Check(Throws(() => Updates.Apply(source, Path.Combine(stray, "USB-Coder.exe"))) && Throws(() => Updates.Apply(source, Path.Combine(usb, "other.exe"))) && File.ReadAllText(Path.Combine(stray, "USB-Coder.exe")) == "x", "the update replaces only Po's own USB-Coder.exe in a Po folder");
     }
     static void CheckInstaller(string root)
     {
