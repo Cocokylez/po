@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -21,8 +22,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("Po")]
 [assembly: System.Reflection.AssemblyProduct("Po")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 Cocokylez")]
-[assembly: System.Reflection.AssemblyVersion("1.9.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.9.1.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
 
 namespace UsbCoder
 {
@@ -114,7 +115,12 @@ namespace UsbCoder
         public AppPaths(string root) { string full = Path.GetFullPath(root); Root = full.Length == 3 && full[1] == ':' ? full : full.TrimEnd(Path.DirectorySeparatorChar); }
         public string Exe { get { return Path.Combine(Root, "USB-Coder.exe"); } }
         public string Marker { get { return Path.Combine(Root, "usb-coder.id"); } }
-        public string Runtime { get { return Path.Combine(Root, "bin", "llamafile.exe"); } }
+        // The engine is the llama.cpp server from Ollama's Windows release (its lib\ollama folder), signed
+        // by Ollama Inc. so Smart App Control lets it run; graphics card code sits in its subfolders.
+        public string Engine { get { return Path.Combine(Root, "bin", "engine"); } }
+        public string Runtime { get { return Path.Combine(Engine, "llama-server.exe"); } }
+        // Po 1.9 and older ran llamafile; Po removes it once the new engine is on the USB.
+        public string OldRuntime { get { return Path.Combine(Root, "bin", "llamafile.exe"); } }
         // models\coder.gguf is the standard 7B model for most PCs, small.gguf the 4B for low-memory PCs
         // and big.gguf the model for strong PCs; ModelChoice picks one per PC.
         public string Model { get { return Path.Combine(Root, "models", "coder.gguf"); } }
@@ -134,7 +140,8 @@ namespace UsbCoder
             if (!File.Exists(Prompt)) File.WriteAllText(Prompt, MindStore.DefaultPrompt, new UTF8Encoding(false));
         }
         public string Log { get { return Path.Combine(Mind, "logs", "engine.log"); } }
-        public bool HasModel { get { return File.Exists(Runtime) && (File.Exists(SmallModel) || File.Exists(BigModel) || File.Exists(Model)); } }
+        public bool HasAnyModel { get { return File.Exists(SmallModel) || File.Exists(BigModel) || File.Exists(Model); } }
+        public bool HasModel { get { return File.Exists(Runtime) && HasAnyModel; } }
         public static void AssertLocalDirectory(string path)
         {
             string current = Path.GetFullPath(path);
@@ -279,7 +286,7 @@ namespace UsbCoder
         ChatApi api;
         bool ready, disposed, preferCpu;
         Action<string> statusSink;
-        PcHardware hardware; string model;
+        PcHardware hardware; string model; GraphicsChoice graphics;
         public string ModelFile { get { return model ?? paths.Model; } }
         public ModelHost(AppPaths paths) { this.paths = paths; }
         public bool Ready
@@ -335,7 +342,8 @@ namespace UsbCoder
                 try { File.Copy(paths.Log, Path.Combine(paths.Mind, "logs", "engine-auto-backend.log"), true); } catch { }
                 retryCpu = true;
             }
-            if (retryCpu) { status("Retrying model on CPU"); await EnsureReadyAttemptAsync(status, cancel, false); }
+            // Once the processor start worked after a crash on the graphics card, the rest of this run uses it.
+            if (retryCpu) { status("Retrying model on CPU"); await EnsureReadyAttemptAsync(status, cancel, false); preferCpu = true; }
         }
         async Task EnsureReadyAttemptAsync(Action<string> status, CancellationToken cancel, bool autoGpu)
         {
@@ -344,25 +352,30 @@ namespace UsbCoder
             if (Ready) return;
             if (!paths.HasModel) throw new InvalidOperationException("Po has no engine or model yet. Right-click Po and choose Coding model... while online to download them.");
             Stop();
+            Log("\r\nPo model startup " + DateTime.UtcNow.ToString("o"));
+            // Po looks once per run for a graphics card the engine can drive; after a crash on the card
+            // (autoGpu false) the engine runs on the processor.
+            if (autoGpu && graphics == null)
+            {
+                if (hardware != null && hardware.DedicatedGpu) status("Checking the graphics card...");
+                graphics = await GraphicsChoice.PickAsync(paths, hardware, Log, cancel);
+            }
+            var use = autoGpu ? graphics : GraphicsChoice.Processor(paths);
             string chosen = ModelFile; bool bigModel = chosen == paths.BigModel;
             status(bigModel ? "Loading the big model from the USB (the first start on a PC can take a few minutes)..." : "Loading your offline model from the USB...");
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start(); int port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
             string key = Guid.NewGuid().ToString("N");
-            Log("\r\nPo model startup " + DateTime.UtcNow.ToString("o"));
-            var info = new ProcessStartInfo(paths.Runtime);
             string modelPath = ModelCache.Resolve(chosen); bool localModel = modelPath != chosen;
             if (localModel) status("Loading your model from this PC's cache...");
             string performance = EnginePerformance.Options(new FileInfo(modelPath).Length, EnginePerformance.AvailableMemory(), Environment.ProcessorCount, EnginePerformance.PhysicalCores());
             performance = performance.Replace("-c 8192", "-c " + contextSize);
-            if (!autoGpu) performance = performance.Replace("--gpu auto", "--gpu disable -ngl 0");
-            // --cache-reuse: when older turns drop out of the kept chat, the turns the engine already read
-            // move position in the prompt; it shifts and reuses them, so only the new part is read.
-            info.Arguments = "--server --host 127.0.0.1 --port " + port + " --api-key " + key + " --offline --parallel 1 " + EngineCache + " " + EngineThinking + " " + performance + " -m \"" + modelPath + "\"";
-            Log("Performance: " + performance + (localModel ? " (local cache)" : " (USB)") + ", model " + Path.GetFileName(chosen));
-            info.WorkingDirectory = paths.Root;
+            var info = new ProcessStartInfo(paths.Runtime, EngineArguments(port, key, use.Device, performance, modelPath));
+            Log("Performance: " + performance + ", " + use.Describe + (localModel ? " (local cache)" : " (USB)") + ", model " + Path.GetFileName(chosen));
+            info.WorkingDirectory = use.Folder;
             info.UseShellExecute = false; info.CreateNoWindow = true; info.WindowStyle = ProcessWindowStyle.Hidden;
             info.RedirectStandardError = true; info.RedirectStandardOutput = true;
+            GraphicsChoice.Prepare(info.EnvironmentVariables, use.Folder, paths.Engine);
             info.EnvironmentVariables["TMP"] = Path.Combine(paths.Mind, "tmp");
             info.EnvironmentVariables["TEMP"] = Path.Combine(paths.Mind, "tmp");
             info.EnvironmentVariables["XDG_CACHE_HOME"] = Path.Combine(paths.Mind, "tmp");
@@ -414,6 +427,14 @@ namespace UsbCoder
         // Qwen3.5/3.6 think before answering by default; on most PCs that costs minutes, so Po asks for
         // direct answers. Models without a thinking mode ignore this.
         public const string EngineThinking = "--reasoning off";
+        // The engine's command line. --cache-reuse: when older turns drop out of the kept chat, the turns
+        // the engine already read move position in the prompt; it shifts and reuses them, so only the new
+        // part is read. --offline and --no-webui keep it a local engine with no chat page of its own.
+        public static string EngineArguments(int port, string key, string device, string performance, string modelPath)
+        {
+            var parts = new[] { "--host 127.0.0.1", "--port " + port, "--api-key " + key, "--offline", "--no-webui", "--parallel 1", EngineCache, EngineThinking, device, performance, "-m \"" + modelPath + "\"" };
+            return string.Join(" ", parts.Where(p => !string.IsNullOrEmpty(p)));
+        }
         async Task<string> RequestOnceAsync(List<Dictionary<string, string>> messages, Action<string> chunk, CancellationToken token)
         {
             ChatApi activeApi; Process activeEngine;
@@ -467,16 +488,18 @@ namespace UsbCoder
     {
         static Dictionary<string, object> Dict(object item) { return (Dictionary<string, object>)item; }
         public static string Hash(string file) { using (var sha = SHA256.Create()) using (var f = File.OpenRead(file)) return BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant(); }
-        // Po's engine (the full build, with graphics card support) and its two models; Po picks the model per PC.
-        public const string RuntimeUrl = "https://github.com/mozilla-ai/llamafile/releases/download/0.10.7/llamafile-0.10.7";
-        public const long RuntimeSize = 367091253L;
-        public const string RuntimeHash = "fc6c53ebb362257d3a87df0c20e424381b16bf0d790e4e25aa64e32adfe3e9a5";
+        // Po's engine: the llama.cpp server in Ollama's official Windows release, signed by Ollama Inc.
+        // Po checks the whole zip, then unpacks only the engine folder (EngineZip), not Ollama itself.
+        public const string EngineUrl = "https://github.com/ollama/ollama/releases/download/v0.40.23/ollama-windows-amd64.zip";
+        public const string EngineSource = "Ollama v0.40.23";
+        public const long EngineZipSize = 1819531063L;
+        public const string EngineZipHash = "c43626a8ce01eb4c7b87cc2feca472871ce4acf040c8a3ddccde176e02af8358";
+        // Po's three models; Po picks one per PC.
         public const string CoderRepo = "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", CoderFile = "qwen2.5-coder-7b-instruct-q4_k_m.gguf";
         public const string SmallRepo = "ggml-org/Qwen3.5-4B-GGUF", SmallFile = "Qwen3.5-4B-Q4_K_M.gguf";
         public const string BigRepo = "ggml-org/Qwen3.6-35B-A3B-GGUF", BigFile = "Qwen3.6-35B-A3B-Q4_K_M.gguf";
         public static async Task SetupAsync(AppPaths paths, ModelChoiceSet choice, IProgress<string> status, CancellationToken token)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(paths.Runtime));
             Directory.CreateDirectory(Path.GetDirectoryName(paths.Model));
             using (var http = new HttpClient())
             {
@@ -485,10 +508,16 @@ namespace UsbCoder
                 var info = new Dictionary<string, string>();
                 if (!File.Exists(paths.Runtime))
                 {
-                    status.Report("Downloading the official llamafile 0.10.7 engine with graphics card support...");
-                    await FetchAsync(http, RuntimeUrl, paths.Runtime, "Runtime", RuntimeSize, RuntimeHash, status, token);
-                    info["Runtime"] = "Runtime: llamafile 0.10.7 (full build, with graphics card support)\r\nSHA256: " + RuntimeHash + "\r\n";
+                    string zip = EngineZip.DownloadPath(paths);
+                    status.Report("Downloading the engine (llama.cpp from " + EngineSource + ", signed by Ollama)...");
+                    await FetchAsync(http, EngineUrl, zip, "Engine", EngineZipSize, EngineZipHash, status, token);
+                    status.Report("Unpacking the engine...");
+                    await Task.Run(() => EngineZip.Extract(zip, paths.Engine, status, token), token);
+                    try { File.Delete(zip); } catch { }
+                    info["Runtime"] = "Runtime: llama.cpp server from " + EngineSource + " (ollama-windows-amd64.zip, lib\\ollama), signed by Ollama Inc.\r\nSHA256: " + EngineZipHash + " (the zip)\r\n";
                 }
+                // The new engine replaces Po 1.9's llamafile; the model window says so before the download.
+                if (File.Exists(paths.Runtime) && File.Exists(paths.OldRuntime)) { try { File.Delete(paths.OldRuntime); } catch { } }
                 if (choice.Coder) info["Coder model"] = await FetchModelAsync(http, CoderRepo, CoderFile, paths.Model, "Coder model", status, token);
                 if (choice.Small) info["Small model"] = await FetchModelAsync(http, SmallRepo, SmallFile, paths.SmallModel, "Small model", status, token);
                 if (choice.Big) info["Big model"] = await FetchModelAsync(http, BigRepo, BigFile, paths.BigModel, "Big model", status, token);
@@ -550,6 +579,80 @@ namespace UsbCoder
             token.ThrowIfCancellationRequested();
             if (File.Exists(file)) File.Delete(file);
             File.Move(part, file);
+        }
+    }
+
+    // Po's engine comes inside Ollama's zip. Po unpacks only lib/ollama (minus the model converter) into
+    // bin\engine.new, then renames it to bin\engine, so a cut-off unpack never looks finished.
+    public static class EngineZip
+    {
+        public const string ZipName = "ollama-windows-amd64.zip";
+        const string Prefix = "lib/ollama/";
+        // Where the zip waits while it's unpacked: this PC's Po folder when the PC has room, so the USB is
+        // written only once; otherwise the USB's mind\tmp. A zip left by an earlier try is used again.
+        public static string DownloadPath(AppPaths paths)
+        {
+            string pc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Po", "downloads");
+            string usb = Path.Combine(paths.Mind, "tmp");
+            foreach (string earlier in new[] { pc, usb }) if (File.Exists(Path.Combine(earlier, ZipName))) return Path.Combine(earlier, ZipName);
+            string folder = ModelSetup.FreeBytes(pc) >= Downloads.EngineZipSize + 4 * ModelSetup.SpareBytes ? pc
+                : ModelSetup.FreeBytes(usb) >= Downloads.EngineZipSize + ModelSetup.EngineBytes + ModelSetup.SpareBytes ? usb : null;
+            if (folder == null) throw new IOException("Not enough space for the engine: it needs " + Installer.Gb(ModelSetup.EngineBytes + ModelSetup.SpareBytes) + " on this USB, and " + Installer.Gb(Downloads.EngineZipSize) + " more on this PC or the USB while it downloads.");
+            Directory.CreateDirectory(folder); return Path.Combine(folder, ZipName);
+        }
+        // The engine-relative path for a zip entry, or null for entries Po doesn't keep.
+        public static string Target(string entry)
+        {
+            string name = (entry ?? "").Replace('\\', '/');
+            if (!name.StartsWith(Prefix, StringComparison.Ordinal) || name.EndsWith("/", StringComparison.Ordinal)) return null;
+            string[] parts = name.Substring(Prefix.Length).Split('/');
+            if (parts.Any(p => p.Length == 0 || p == "." || p == ".." || p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+                throw new InvalidDataException("The engine download holds an unexpected file: " + entry);
+            string file = parts[parts.Length - 1];
+            if (file.StartsWith("llama-quantize", StringComparison.OrdinalIgnoreCase) || file.StartsWith("libllama-quantize", StringComparison.OrdinalIgnoreCase)) return null;
+            return string.Join(Path.DirectorySeparatorChar.ToString(), parts);
+        }
+        public static void Extract(string zip, string engine, IProgress<string> status, CancellationToken token)
+        {
+            string staging = engine + ".new", root = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
+            try
+            {
+                using (var file = File.OpenRead(zip))
+                using (var archive = new ZipArchive(file, ZipArchiveMode.Read))
+                {
+                    var entries = archive.Entries.Select(e => new KeyValuePair<ZipArchiveEntry, string>(e, Target(e.FullName))).Where(e => e.Value != null).ToList();
+                    if (!entries.Any(e => e.Value == "llama-server.exe")) throw new InvalidDataException("The engine download has no llama-server.exe.");
+                    long total = entries.Sum(e => e.Key.Length), done = 0;
+                    if (ModelSetup.FreeBytes(engine) < total + ModelSetup.SpareBytes) throw new IOException("Not enough space for the engine: it needs " + Installer.Gb(total) + " on this USB.");
+                    if (Directory.Exists(staging)) Directory.Delete(staging, true);
+                    var buffer = new byte[131072]; var tick = Stopwatch.StartNew();
+                    foreach (var e in entries)
+                    {
+                        string target = Path.GetFullPath(Path.Combine(staging, e.Value));
+                        if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The engine download holds an unexpected file: " + e.Key.FullName);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        using (var input = e.Key.Open())
+                        using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 131072))
+                        {
+                            int count;
+                            while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                output.Write(buffer, 0, count); done += count;
+                                if (status != null && tick.ElapsedMilliseconds >= 250) { status.Report("Unpacking the engine: " + (100.0 * done / Math.Max(1, total)).ToString("F0") + "%"); tick.Restart(); }
+                            }
+                        }
+                        if (new FileInfo(target).Length != e.Key.Length) throw new IOException("The engine didn't unpack completely. Choose Coding model... to try again.");
+                    }
+                }
+                if (Directory.Exists(engine)) Directory.Delete(engine, true);
+                Directory.Move(staging, engine);
+            }
+            catch
+            {
+                try { if (Directory.Exists(staging)) Directory.Delete(staging, true); } catch { }
+                throw;
+            }
         }
     }
 

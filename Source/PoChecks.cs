@@ -58,9 +58,9 @@ public static class PoChecks
         var app = new AppPaths(Path.Combine(root, "setup-usb")); Directory.CreateDirectory(Path.Combine(app.Root, "models"));
         var fresh = new ModelSetupPanel(app, 61800000000L, false);
         Picture(fresh, Path.Combine(root, "model-setup.png"));
-        Check(fresh.Choice.Coder && fresh.Choice.Small && !fresh.Choice.Big && fresh.Download.IsEnabled && fresh.Summary.StartsWith("Download 8.1 GB"), "a fresh USB gets the engine, 7B and small model ticked: 8.1 GB");
+        Check(fresh.Choice.Coder && fresh.Choice.Small && !fresh.Choice.Big && fresh.Download.IsEnabled && fresh.Summary.StartsWith("Download 9.5 GB"), "a fresh USB gets the engine, 7B and small model ticked: 9.5 GB");
         fresh.Big.IsChecked = true;
-        Check(fresh.Download.IsEnabled && fresh.Summary.StartsWith("Download 28.6 GB"), "ticking the big model adds it to the download");
+        Check(fresh.Download.IsEnabled && fresh.Summary.StartsWith("Download 30.1 GB"), "ticking the big model adds it to the download");
         var small = new ModelSetupPanel(app, 9000000000L, false); small.Small.IsChecked = true; small.Big.IsChecked = true;
         Check(!small.Download.IsEnabled && small.Summary.Contains("Not enough space"), "a choice that doesn't fit can't be downloaded");
         var fat = new ModelSetupPanel(app, 15200000000L, true);

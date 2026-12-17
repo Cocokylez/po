@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -53,7 +54,7 @@ public static class SpeedChecks
         { try { await StartupLatch.WaitAsync(pending.Task, cancel.Token); } catch (OperationCanceledException) { cancelled = true; } }
         pending.SetResult(true); Check(cancelled, "Stop cancels a wait for model warm-up promptly");
         string flags = EnginePerformance.Options(1073741824L, 8589934592UL, 8, 4);
-        Check(flags.Contains("-c 8192") && flags.Contains("-t 4 -tb 4") && flags.Contains("--gpu auto --load-mode") && !flags.Contains("-ngl"), "engine tuning preserves context, uses physical cores, and lets the engine fit the model to a graphics card instead of forcing every layer onto it");
+        Check(flags.Contains("-c 8192") && flags.Contains("-t 4 -tb 4") && flags.StartsWith("--load-mode ") && !flags.Contains("--gpu") && !flags.Contains("-ngl"), "engine tuning preserves context, uses physical cores, and lets the engine fit the model to a graphics card instead of forcing every layer onto it");
         Check(ModelHost.EngineThinking == "--reasoning off", "new models answer directly instead of thinking for minutes first");
         Check(ChatApi.ReflectionFirstTokenMs >= 120000 && ChatApi.ReflectionIdleMs >= 30000, "idle reflection has time to read its prompt on a slow CPU instead of always timing out at 20 seconds");
         Check(ModelHost.EngineCache == "--cache-reuse 256", "the engine reuses already-read chat that moved position, so a shifted chat is not read again");
@@ -62,6 +63,66 @@ public static class SpeedChecks
         CheckModelChoice(root);
         CheckInstaller(root);
         CheckUpdates(root);
+        await CheckEngineAsync(root);
+    }
+    static async Task CheckEngineAsync(string root)
+    {
+        var app = new AppPaths(Path.Combine(root, "engine-app"));
+        Check(app.Runtime == Path.Combine(app.Root, "bin", "engine", "llama-server.exe") && app.OldRuntime == Path.Combine(app.Root, "bin", "llamafile.exe"), "Po runs the signed llama.cpp server from bin\\engine instead of llamafile");
+        Directory.CreateDirectory(Path.Combine(app.Root, "models")); File.WriteAllText(app.Model, "model");
+        Directory.CreateDirectory(Path.Combine(app.Root, "bin")); File.WriteAllText(app.OldRuntime, "old engine");
+        Check(app.HasAnyModel && !app.HasModel, "a USB from Po 1.9 keeps its models but needs the new engine, so Po offers to download it");
+        string args = ModelHost.EngineArguments(5000, "k3y", "--device none", "--load-mode none -c 8192 -t 4 -tb 4", @"C:\m\coder.gguf");
+        Check(args == "--host 127.0.0.1 --port 5000 --api-key k3y --offline --no-webui --parallel 1 --cache-reuse 256 --reasoning off --device none --load-mode none -c 8192 -t 4 -tb 4 -m \"C:\\m\\coder.gguf\""
+            && ModelHost.EngineArguments(5000, "k3y", "", "-c 8192", "m.gguf") == "--host 127.0.0.1 --port 5000 --api-key k3y --offline --no-webui --parallel 1 --cache-reuse 256 --reasoning off -c 8192 -m \"m.gguf\"",
+            "the engine listens only on this PC, needs Po's key, stays offline with no chat page of its own, and keeps chat reuse and direct answers");
+        const ulong GB = PcHardware.GiB;
+        var nvidia = new PcHardware { Ram = 16 * GB, Gpu = "NVIDIA GeForce RTX 3060", GpuMemory = 12 * GB };
+        var amd = new PcHardware { Ram = 16 * GB, Gpu = "AMD Radeon RX 6600", GpuMemory = 8 * GB };
+        var laptop = new PcHardware { Ram = 16 * GB, Gpu = "Intel(R) Iris(R) Xe Graphics", GpuMemory = 128UL * 1048576 };
+        Check(GraphicsChoice.Families(nvidia).SequenceEqual(new[] { "cuda_v13", "cuda_v12", "vulkan" }) && GraphicsChoice.Families(amd).SequenceEqual(new[] { "vulkan" }) && GraphicsChoice.Families(laptop).Length == 0 && GraphicsChoice.Families(null).Length == 0,
+            "NVIDIA cards try CUDA 13, then CUDA 12, then Vulkan; AMD and Intel Arc cards use Vulkan; built-in graphics leave the engine on the processor");
+        var cards = GraphicsChoice.Cards("load_backend: loaded Vulkan backend from E:\\USB-Coder\\bin\\engine\\vulkan\\ggml-vulkan.dll\r\nggml_vulkan: Found 2 Vulkan devices:\r\nAvailable devices:\r\n  Vulkan0: Intel(R) Iris(R) Xe Graphics (8032 MiB, 7374 MiB free)\r\n  Vulkan1: NVIDIA GeForce RTX 3060 (12288 MiB, 11520 MiB free)\r\n");
+        Check(cards.Count == 2 && cards[0].Id == "Vulkan0" && cards[0].Name == "Intel(R) Iris(R) Xe Graphics" && cards[1].Id == "Vulkan1" && cards[1].MiB == 12288, "Po reads the engine's list of graphics cards");
+        Check(GraphicsChoice.DeviceFor("vulkan", cards, nvidia.Gpu) == "--device Vulkan1" && GraphicsChoice.DeviceFor("vulkan", cards.Take(1).ToList(), nvidia.Gpu) == null, "with Vulkan, Po runs on the card Windows names as the graphics card, never on the built-in graphics");
+        Check(GraphicsChoice.DeviceFor("cuda_v13", GraphicsChoice.Cards("Available devices:\n  CUDA0: NVIDIA GeForce RTX 3060 (12288 MiB, 11000 MiB free)\n"), nvidia.Gpu) == ""
+            && GraphicsChoice.DeviceFor("cuda_v13", GraphicsChoice.Cards("ggml_cuda_init: failed to initialize CUDA: (null)\nAvailable devices:\n  (none)\n"), nvidia.Gpu) == null,
+            "CUDA uses every NVIDIA card it finds, and a CUDA that finds none falls through to the next choice");
+        var lines = new List<string>();
+        var pick = await GraphicsChoice.PickAsync(app, nvidia, lines.Add, CancellationToken.None);
+        Check(pick.Folder == app.Engine && pick.Device == "--device none" && pick.Describe == "processor only" && lines.Count == 0, "with no graphics card code on the USB, the engine runs on the processor from its own folder");
+        var env = new System.Collections.Specialized.StringDictionary(); env["PATH"] = @"C:\Windows"; env["LLAMA_ARG_CONNECT"] = "1"; env["llama_arg_tools"] = "all"; env["GGML_VK_VISIBLE_DEVICES"] = "0";
+        string vulkan = Path.Combine(app.Engine, "vulkan");
+        GraphicsChoice.Prepare(env, vulkan, app.Engine);
+        Check(env["LLAMA_ARG_CONNECT"] == null && env["llama_arg_tools"] == null && env["GGML_VK_VISIBLE_DEVICES"] == "0" && env["PATH"] == vulkan + ";" + app.Engine + @";C:\Windows",
+            "LLAMA_ settings left on a PC (they could open a tunnel or give the engine shell tools) are cleared, and the engine finds its card files first");
+        Check(EngineZip.Target("ollama.exe") == null && EngineZip.Target("lib/ollama/") == null && EngineZip.Target("lib/ollama/llama-quantize.exe") == null && EngineZip.Target("lib/ollama/cuda_v13/ggml-cuda.dll") == Path.Combine("cuda_v13", "ggml-cuda.dll")
+            && Throws(() => EngineZip.Target("lib/ollama/../escape.dll")) && Throws(() => EngineZip.Target("lib/ollama/C:escape.dll")), "Po keeps only the engine folder from Ollama's zip and refuses file names that lead outside it");
+        string zip = Path.Combine(root, "engine-test.zip");
+        WriteZip(zip, "ollama.exe", "lib/ollama/llama-server.exe", "lib/ollama/ggml-cpu-haswell.dll", "lib/ollama/vulkan/ggml-vulkan.dll", "lib/ollama/llama-quantize.exe", "lib/ollama/libllama-quantize-impl.dll");
+        EngineZip.Extract(zip, app.Engine, null, CancellationToken.None);
+        var files = Directory.GetFiles(app.Engine, "*", SearchOption.AllDirectories).Select(f => f.Substring(app.Engine.Length + 1)).OrderBy(f => f, StringComparer.Ordinal).ToArray();
+        Check(files.SequenceEqual(new[] { "ggml-cpu-haswell.dll", "llama-server.exe", Path.Combine("vulkan", "ggml-vulkan.dll") }) && File.ReadAllText(app.Runtime) == "fixture lib/ollama/llama-server.exe" && !Directory.Exists(app.Engine + ".new") && app.HasModel,
+            "Po unpacks the engine without Ollama itself or its model converter, and finishes with no half-made folder");
+        await Downloads.SetupAsync(app, new ModelChoiceSet(), new Progress<string>(), CancellationToken.None);
+        Check(!File.Exists(app.OldRuntime) && File.Exists(app.Runtime), "once the new engine is on the USB, Po removes the old llamafile engine");
+        string bad = Path.Combine(root, "engine-bad.zip"), target = Path.Combine(root, "engine-bad", "engine");
+        WriteZip(bad, "lib/ollama/llama-server.exe", "lib/ollama/../../escaped.txt");
+        Check(Throws(() => EngineZip.Extract(bad, target, null, CancellationToken.None)) && !Directory.Exists(target) && !Directory.Exists(target + ".new") && !File.Exists(Path.Combine(root, "escaped.txt")),
+            "a zip entry that leads outside the engine folder stops the unpack and leaves nothing behind");
+        string empty = Path.Combine(root, "engine-empty.zip"); WriteZip(empty, "lib/ollama/ggml-base.dll");
+        Check(Throws(() => EngineZip.Extract(empty, target, null, CancellationToken.None)) && !Directory.Exists(target), "a download without the engine program is refused");
+        string home = Path.Combine(root, "engine-home"), old = Path.Combine(root, "engine-old");
+        Directory.CreateDirectory(Path.GetDirectoryName(new AppPaths(home).Runtime)); File.WriteAllText(new AppPaths(home).Runtime, "x");
+        Directory.CreateDirectory(Path.Combine(old, "bin")); File.WriteAllText(new AppPaths(old).OldRuntime, "x");
+        Check(!Installer.ShouldOffer(home) && !Installer.ShouldOffer(old), "a folder with Po's new or old engine runs Po instead of offering to install it");
+    }
+    static void WriteZip(string path, params string[] names)
+    {
+        using (var file = File.Create(path))
+        using (var archive = new ZipArchive(file, ZipArchiveMode.Create))
+            foreach (string name in names)
+                using (var writer = new StreamWriter(archive.CreateEntry(name).Open())) writer.Write("fixture " + name);
     }
     static bool Throws(Action action) { try { action(); return false; } catch (Exception) { return true; } }
     static void CheckUpdates(string root)
@@ -112,12 +173,12 @@ public static class SpeedChecks
         using (new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.None)) { try { Installer.Install(source, usb); } catch (IOException ex) { told = ex.Message.Contains("Quit it there"); } }
         Check(told, "while Po is open from that USB, the installer says to quit it first");
         Check(Installer.Drives().All(d => !string.Equals(d.Root, Installer.SystemRoot, StringComparison.OrdinalIgnoreCase)), "the installer never offers the Windows drive");
-        var roomy = ModelSetup.Defaults(23300000000L, false, false, false, false); var tight = ModelSetup.Defaults(6000000000L, false, false, false, false);
-        var tiny = ModelSetup.Defaults(4000000000L, false, false, false, false); var fat = ModelSetup.Defaults(23300000000L, true, false, false, false);
+        var roomy = ModelSetup.Defaults(23300000000L, false, false, false, false); var tight = ModelSetup.Defaults(7500000000L, false, false, false, false);
+        var tiny = ModelSetup.Defaults(6000000000L, false, false, false, false); var fat = ModelSetup.Defaults(23300000000L, true, false, false, false);
         Check(roomy.Coder && roomy.Small && !roomy.Big && tight.Coder && !tight.Small && !tiny.Coder && tiny.Small && !fat.Coder && fat.Small && !fat.Big, "the download window ticks the 7B and small models that fit, never the big one, and nothing over 4 GB on FAT32");
         Check(!ModelSetup.Defaults(23300000000L, false, true, true, true).Any, "nothing is ticked when the models are already on the USB");
         var app = new AppPaths(Path.Combine(root, "setup-app")); Directory.CreateDirectory(Path.Combine(app.Root, "models")); File.WriteAllText(app.Model, "model");
-        Check(ModelSetup.Needed(app, new ModelChoiceSet { Coder = true, Big = true }) == ModelSetup.EngineBytes + ModelSetup.BigBytes, "only files missing from the USB count toward the download size");
+        Check(ModelSetup.Needed(app, new ModelChoiceSet { Coder = true, Big = true }) == ModelSetup.EngineDownloadBytes + ModelSetup.BigBytes && ModelSetup.Space(app, new ModelChoiceSet { Coder = true, Big = true }) == ModelSetup.EngineBytes + ModelSetup.BigBytes && ModelSetup.EngineBytes > ModelSetup.EngineDownloadBytes, "only files missing from the USB count toward the download, and the engine takes more room on the USB than it takes to download");
         string info = Path.Combine(root, "model-info.txt");
         File.WriteAllText(info, "Runtime: x\r\nSHA256: r\r\nCoder model: a b\r\nCommit: c\r\nSHA256: s\r\n");
         ModelInfo.Merge(info, new Dictionary<string, string> { { "Big model", "Big model: q w\r\nCommit: e\r\nSHA256: t\r\n" } });

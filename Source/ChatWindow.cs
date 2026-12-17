@@ -163,11 +163,12 @@ namespace UsbCoder
                     string notice = await storage.Run(() => Updates.TakeNotice(paths.Mind));
                     if (notice != null && !closing) view.ShowOutput(notice);
                 }
-                // A fresh install has no engine or model yet, so Po offers the download straight away.
+                // A fresh install has no engine or model yet, and a USB from Po 1.9 has no new engine, so Po
+                // offers the download straight away.
                 if (!preview && !busy && host is ModelHost && !paths.HasModel)
                 {
                     await DownloadAsync();
-                    if (!closing && !busy && !paths.HasModel) { modelHint = true; view.ShowOutput("Po has no model yet. Right-click > Coding model... to download it (internet needed once)."); }
+                    if (!closing && !busy && !paths.HasModel) { modelHint = true; view.ShowOutput((paths.HasAnyModel ? "Po needs its new engine." : "Po has no model yet.") + " Right-click > Coding model... to download it (internet needed once)."); }
                 }
                 else if (!preview && !busy) StartWarmup();
             }

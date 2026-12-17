@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -125,11 +128,88 @@ namespace UsbCoder
             int generation = Math.Max(1, Math.Min(logical, physical)); int batch = generation; // hyperthreads slow llama.cpp batches on laptop CPUs
             // No fixed layer count: the engine puts as much of the model on a graphics card as its memory
             // holds (its --fit default) and keeps the rest in RAM, so a big model never overfills a card.
-            return "--gpu auto --load-mode " + LoadMode(modelBytes, availableBytes) + " -c 8192 -t " + generation + " -tb " + batch;
+            return "--load-mode " + LoadMode(modelBytes, availableBytes) + " -c 8192 -t " + generation + " -tb " + batch;
         }
     }
     // What this PC offers for running a model, read in milliseconds without admin rights:
     // its total RAM and the graphics card with the most memory of its own.
+    // Where the engine runs. Its folder holds the processor code; each graphics card family's code sits in
+    // a subfolder that the engine loads only when started from it. NVIDIA cards try CUDA 13, then CUDA 12
+    // (older cards and drivers), then Vulkan; AMD and Intel Arc cards use Vulkan. Built-in graphics stay
+    // off: they share the PC's memory and ran slower than the processor in Po's tests.
+    public sealed class GraphicsChoice
+    {
+        public string Folder, Device, Describe;
+        public static GraphicsChoice Processor(AppPaths paths) { return new GraphicsChoice { Folder = paths.Engine, Device = "--device none", Describe = "processor only" }; }
+        public static string[] Families(PcHardware pc)
+        {
+            if (pc == null || !pc.DedicatedGpu) return new string[0];
+            return pc.Gpu.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 ? new[] { "cuda_v13", "cuda_v12", "vulkan" } : new[] { "vulkan" };
+        }
+        public sealed class Card { public string Id, Name; public long MiB; }
+        // Reads the engine's --list-devices lines, such as "  Vulkan0: NVIDIA GeForce RTX 3060 (12288 MiB, 11520 MiB free)".
+        public static List<Card> Cards(string listing)
+        {
+            var cards = new List<Card>();
+            foreach (Match m in Regex.Matches(listing ?? "", @"^\s*([A-Za-z]+[0-9]+):\s*(.+?)\s*\(([0-9]+) MiB", RegexOptions.Multiline))
+                cards.Add(new Card { Id = m.Groups[1].Value, Name = m.Groups[2].Value, MiB = long.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) });
+            return cards;
+        }
+        static string Plain(string name) { return Regex.Replace((name ?? "").ToLowerInvariant().Replace("(r)", "").Replace("(tm)", ""), "[^a-z0-9]", ""); }
+        // The device argument for a family: "" uses every card CUDA found (it lists NVIDIA cards only).
+        // Vulkan also lists built-in graphics, so Po names the card that matches Windows' name for the PC's
+        // graphics card. null means this family found no card to use.
+        public static string DeviceFor(string family, List<Card> cards, string gpu)
+        {
+            if (cards.Count == 0) return null;
+            if (!family.StartsWith("vulkan", StringComparison.OrdinalIgnoreCase)) return "";
+            string want = Plain(gpu);
+            var card = cards.FirstOrDefault(c => { string have = Plain(c.Name); return want.Length > 0 && have.Length > 0 && (have.Contains(want) || want.Contains(have)); });
+            return card == null ? null : "--device " + card.Id;
+        }
+        public static async Task<GraphicsChoice> PickAsync(AppPaths paths, PcHardware pc, Action<string> log, CancellationToken cancel)
+        {
+            foreach (string family in Families(pc))
+            {
+                string folder = Path.Combine(paths.Engine, family);
+                if (!Directory.Exists(folder)) continue;
+                string listing;
+                try { listing = await ListAsync(paths.Runtime, folder, paths.Engine, cancel); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { log("Graphics check (" + family + ") failed: " + ex.Message); continue; }
+                var cards = Cards(listing); string device = DeviceFor(family, cards, pc.Gpu);
+                log("Graphics check (" + family + "): " + (cards.Count == 0 ? "no card" : string.Join(", ", cards.Select(c => c.Id + " " + c.Name + " " + c.MiB + " MiB"))) + (device != null ? ", using it" : ""));
+                if (device != null) return new GraphicsChoice { Folder = folder, Device = device, Describe = "graphics card " + pc.Gpu + " (" + family + ")" };
+            }
+            return Processor(paths);
+        }
+        static async Task<string> ListAsync(string exe, string folder, string engine, CancellationToken cancel)
+        {
+            var info = new ProcessStartInfo(exe, "--list-devices") { WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            Prepare(info.EnvironmentVariables, folder, engine);
+            using (var process = Process.Start(info))
+            {
+                var read = Task.WhenAll(process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
+                if (await Task.WhenAny(read, Task.Delay(30000, cancel)) != read)
+                {
+                    try { process.Kill(); } catch (Exception) { }
+                    cancel.ThrowIfCancellationRequested();
+                    return "";
+                }
+                string[] text = await read; return text[0] + "\n" + text[1];
+            }
+        }
+        // The engine finds a card family's helper files through PATH. It also reads LLAMA_* variables as
+        // settings, including ones that would open a remote tunnel or give the model file and shell tools;
+        // Po passes everything it wants on the command line, so it clears them.
+        public static void Prepare(System.Collections.Specialized.StringDictionary environment, string folder, string engine)
+        {
+            foreach (string name in environment.Keys.Cast<string>().ToList())
+                if (name.StartsWith("LLAMA_", StringComparison.OrdinalIgnoreCase)) environment.Remove(name);
+            environment["PATH"] = (string.Equals(folder, engine, StringComparison.OrdinalIgnoreCase) ? engine : folder + ";" + engine) + ";" + environment["PATH"];
+        }
+    }
+
     public sealed class PcHardware
     {
         public const ulong GiB = 1UL << 30;

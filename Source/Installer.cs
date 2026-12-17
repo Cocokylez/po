@@ -22,7 +22,8 @@ namespace UsbCoder
         {
             string full = Path.GetFullPath(root);
             if (!string.Equals(Path.GetPathRoot(full), SystemRoot, StringComparison.OrdinalIgnoreCase)) return false;
-            return !Directory.Exists(Path.Combine(full, "mind")) && !Directory.Exists(Path.Combine(full, "models")) && !File.Exists(Path.Combine(full, "bin", "llamafile.exe"));
+            var po = new AppPaths(full);
+            return !Directory.Exists(po.Mind) && !Directory.Exists(Path.Combine(full, "models")) && !File.Exists(po.Runtime) && !File.Exists(po.OldRuntime);
         }
         public sealed class Target
         {
@@ -129,8 +130,8 @@ namespace UsbCoder
             if (error) return;
             if (t == null) ShowNote("No USB found. Plug one in and it shows up here.", false);
             else if (t.Fat32) ShowNote("This USB is formatted as FAT32, which can't hold files over 4 GB, so only Po's small model fits. For the others, reformat it as exFAT first (that erases it).", false);
-            else if (t.Free < ModelSetup.EngineBytes + ModelSetup.SmallBytes + ModelSetup.SpareBytes) ShowNote("Only " + Installer.Gb(t.Free) + " free: Po needs at least 3.7 GB for its engine and smallest model.", false);
-            else ShowNote("Po goes into " + t.Root + Installer.FolderName + ", then offers to download its engine and models: about 8 GB, or 29 GB with the big model.", false);
+            else if (t.Free < ModelSetup.EngineBytes + ModelSetup.SmallBytes + ModelSetup.SpareBytes) ShowNote("Only " + Installer.Gb(t.Free) + " free: Po needs at least " + Installer.Gb(ModelSetup.EngineBytes + ModelSetup.SmallBytes + ModelSetup.SpareBytes) + " for its engine and smallest model.", false);
+            else ShowNote("Po goes into " + t.Root + Installer.FolderName + ", then offers to download its engine and models: about 10 GB, or 30 GB with the big model.", false);
         }
     }
 
@@ -168,7 +169,8 @@ namespace UsbCoder
 
     public static class ModelSetup
     {
-        public const long EngineBytes = 367091253L, CoderBytes = 4683073536L, SmallBytes = 3032091584L, BigBytes = 20542732576L;
+        // The engine is a 1.8 GB download that unpacks to 2.4 GB on the USB; each model takes its own size.
+        public const long EngineDownloadBytes = Downloads.EngineZipSize, EngineBytes = 2414420022L, CoderBytes = 4683073536L, SmallBytes = 3032091584L, BigBytes = 20542732576L;
         public const long SpareBytes = 268435456L, Fat32MaxFile = 4294967295L;
         public static string DriveOf(string path) { return Path.GetPathRoot(Path.GetFullPath(path)); }
         public static bool IsFat32(string path)
@@ -178,9 +180,12 @@ namespace UsbCoder
         }
         public static long FreeBytes(string path) { try { return new DriveInfo(DriveOf(path)).AvailableFreeSpace; } catch (Exception) { return 0; } }
         // What still has to come down for this choice; files already on the USB cost nothing.
-        public static long Needed(AppPaths paths, ModelChoiceSet choice)
+        public static long Needed(AppPaths paths, ModelChoiceSet choice) { return Total(paths, choice, EngineDownloadBytes); }
+        // The room this takes on the USB: the engine unpacks to more than its download.
+        public static long Space(AppPaths paths, ModelChoiceSet choice) { return Total(paths, choice, EngineBytes); }
+        static long Total(AppPaths paths, ModelChoiceSet choice, long engine)
         {
-            long need = File.Exists(paths.Runtime) ? 0 : EngineBytes;
+            long need = File.Exists(paths.Runtime) ? 0 : engine;
             if (choice.Coder && !File.Exists(paths.Model)) need += CoderBytes;
             if (choice.Small && !File.Exists(paths.SmallModel)) need += SmallBytes;
             if (choice.Big && !File.Exists(paths.BigModel)) need += BigBytes;
@@ -209,7 +214,7 @@ namespace UsbCoder
             var stack = new StackPanel { Margin = new Thickness(22, 18, 22, 18), Width = 370 };
             stack.Children.Add(Ui.Text("Po's engine and models", 16, PoView.Light, FontWeights.SemiBold, 0));
             stack.Children.Add(Ui.Text("Po picks the right model on each PC by itself. This needs internet once; after that Po works offline.", 12, PoView.Muted, FontWeights.Normal, 6));
-            stack.Children.Add(Ui.Text(File.Exists(paths.Runtime) ? "Engine: already on this USB." : "Engine (llamafile 0.10.7, uses NVIDIA and AMD graphics cards): 0.4 GB, always included.", 11, PoView.Muted, FontWeights.Normal, 10));
+            stack.Children.Add(Ui.Text(File.Exists(paths.Runtime) ? "Engine: already on this USB." : "Engine (llama.cpp from Ollama, signed; uses NVIDIA, AMD and Intel Arc graphics cards): " + Installer.Gb(ModelSetup.EngineDownloadBytes) + " to download, always included." + (File.Exists(paths.OldRuntime) ? " It replaces the old engine, llamafile, which Po no longer uses." : ""), 11, PoView.Muted, FontWeights.Normal, 10));
             string fat = "Not possible on this USB: it's formatted as FAT32, which can't hold files over 4 GB.";
             Coder = Box(stack, "Standard: Qwen2.5-Coder 7B · 4.7 GB", "Best for most laptops (about 16 GB of memory).", hasCoder, fat32 ? fat : null);
             Small = Box(stack, "Small: Qwen3.5 4B · 3.0 GB", "For PCs with 8 to 12 GB of memory.", hasSmall, null);
@@ -241,7 +246,7 @@ namespace UsbCoder
         void UpdateSummary()
         {
             var choice = Choice; long need = ModelSetup.Needed(paths, choice);
-            bool models = choice.Any || hasCoder || hasSmall || hasBig, fits = need + ModelSetup.SpareBytes <= free;
+            bool models = choice.Any || hasCoder || hasSmall || hasBig, fits = ModelSetup.Space(paths, choice) + ModelSetup.SpareBytes <= free;
             if (need == 0) summary.Text = "Nothing to download: everything ticked is already on this USB.";
             else if (!models) summary.Text = "Tick at least one model.";
             else summary.Text = "Download " + Installer.Gb(need) + " · free on this USB: " + Installer.Gb(free) + (fits ? "" : ". Not enough space: untick something.");

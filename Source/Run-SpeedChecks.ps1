@@ -7,7 +7,7 @@ Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'po-speed-checks-*' 
 $taskChecks = Join-Path ([IO.Path]::GetTempPath()) ('po-speed-checks-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $taskChecks | Out-Null
 Copy-Item -LiteralPath (Join-Path $taskApp 'USB-Coder.exe') -Destination (Join-Path $taskChecks 'USB-Coder.exe')
-$taskReferences = @('System.dll','System.Core.dll') | ForEach-Object { '/reference:' + (Join-Path $taskFramework $_) }
+$taskReferences = @('System.dll','System.Core.dll','System.IO.Compression.dll') | ForEach-Object { '/reference:' + (Join-Path $taskFramework $_) }
 & (Join-Path $taskFramework 'csc.exe') /nologo /noconfig /codepage:65001 /target:exe "/out:$taskChecks\SpeedChecks.exe" "/reference:$taskChecks\USB-Coder.exe" @taskReferences (Join-Path $PSScriptRoot 'SpeedChecks.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Speed checks did not compile.' }
 & (Join-Path $taskChecks 'SpeedChecks.exe') (Join-Path $taskChecks 'data')

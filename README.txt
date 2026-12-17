@@ -7,7 +7,7 @@ INSTALL ON YOUR OWN USB
      no Run anyway: see SMART APP CONTROL below.
   3. Plug in a USB, pick it in the list and click Install. Po goes into a
      USB-Coder folder on that USB and opens from there.
-  4. Po asks which models to download (internet needed once, about 8 GB).
+  4. Po asks which models to download (internet needed once, about 10 GB).
      The ticked ones suit most PCs; add the big model for strong PCs.
   Needs Windows 10 or 11 (64-bit) and a USB of 16 GB or more (64 GB with
   the big model), formatted as exFAT or NTFS. FAT32 fits only the small
@@ -20,11 +20,14 @@ UPDATE
   kept in mind\backups\USB-Coder-before-update.exe.
   Po 1.9 and older don't have this yet: quit Po, download the new
   USB-Coder.exe, run it and pick the same USB.
+  Po 2.0 runs on a new engine. After updating from Po 1.9.x, Po asks to
+  download it once (1.8 GB) and removes the old one; your models stay.
 
 SMART APP CONTROL
   On Windows 11 PCs with Smart App Control on, Windows can block apps
-  that aren't signed, with no Run anyway button. Po 1.9 isn't signed yet,
-  so on those PCs either:
+  that aren't signed, with no Run anyway button. Since Po 2.0, Po's engine
+  is signed (by Ollama Inc.), so Windows lets it run. The app itself,
+  USB-Coder.exe, isn't signed yet, so on those PCs either:
   - wait for a signed release (see CODE SIGNING POLICY), or
   - turn Smart App Control off in Windows Security > App & browser
     control > Smart App Control settings. This lowers the PC's protection.
@@ -72,7 +75,8 @@ FOLDERS
   models\coder.gguf   the 7B coding model (Qwen2.5-Coder 7B), for ordinary PCs. Keep it.
   models\small.gguf   the small model (Qwen3.5 4B), for PCs with little memory.
   models\big.gguf     the big model (Qwen3.6 35B-A3B), for strong PCs, when present.
-  bin\llamafile.exe   the engine that runs the models. Keep it.
+  bin\engine\         the engine that runs the models (llama.cpp from Ollama,
+                      signed by Ollama Inc.). Keep it.
   mind\               Po's memory: settings, chats, learned answers, logs, backups
   Source\             the code. Build.ps1 rebuilds the app; Run-*.ps1 run the checks.
 
@@ -85,9 +89,9 @@ MODELS AND SPEED
   - small.gguf on PCs with less.
   If the big model fails to start on a PC, Po remembers that PC and uses a
   lighter model there from then on.
-  On a PC with an NVIDIA or AMD graphics card, Po uses the card by itself.
-  Built-in Intel graphics are used only if they pass the engine's check;
-  otherwise Po runs on the processor.
+  On a PC with an NVIDIA, AMD or Intel Arc graphics card, Po uses the
+  card by itself. Built-in graphics aren't used: they share the PC's
+  memory and ran slower than the processor in Po's tests.
   On its first start on a PC, Po copies the model it uses to that PC, so
   later starts take seconds instead of minutes. The big model's first start
   on a PC can take several minutes.
@@ -104,8 +108,9 @@ REMOVE PO
   2. If Po opens on plug-in, right-click Po > Stop opening Po on plug-in,
      then delete %LOCALAPPDATA%\USB-Coder-Helper on that PC.
   3. On each PC where Po ran, delete %LOCALAPPDATA%\Po (Po's copy of the
-     model it uses, up to 21 GB) and %USERPROFILE%\.llamafile (the
-     engine's graphics files).
+     model it uses, up to 21 GB, and any engine download left there).
+     If Po 1.9 or older ran there, also delete %USERPROFILE%\.llamafile
+     (that old engine's graphics files).
   4. Delete the USB-Coder folder from the USB. This deletes your chats
      and memory too.
 
@@ -125,6 +130,7 @@ CODE SIGNING POLICY
   Free code signing provided by SignPath.io (https://about.signpath.io),
   certificate by SignPath Foundation (https://signpath.org).
   Signing starts with the first release after SignPath Foundation accepts
-  Po; Po 1.9 and earlier aren't signed. Only USB-Coder.exe is signed, and
-  only when GitHub Actions built it from this code. Team roles and privacy
-  policy: CODE_SIGNING.md
+  Po; releases before that aren't signed. Only USB-Coder.exe is signed
+  through SignPath, and only when GitHub Actions built it from this code.
+  The engine Po downloads is signed by its publisher, Ollama Inc. Team
+  roles and privacy policy: CODE_SIGNING.md

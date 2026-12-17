@@ -21,7 +21,7 @@ Apply at https://signpath.org/apply. Answers that fit Po:
 - Project: Po, https://github.com/cocokylez/po, MIT license.
 - What it is: an offline coding helper that runs from a USB stick on Windows.
 - What gets signed: only `USB-Coder.exe`, built from source by GitHub Actions on GitHub-hosted runners.
-- Downloads: only when the user asks, Po downloads the llamafile engine (its official GitHub release) and AI models (Hugging Face). This project doesn't sign those.
+- Downloads: only when the user asks, Po downloads its engine (the llama.cpp server inside Ollama's official Windows release on GitHub, signed by Ollama Inc.) and AI models (Hugging Face). This project doesn't sign those.
 
 SignPath reviews the project before accepting it, which can take a while.
 
@@ -45,8 +45,8 @@ SignPath gives you an organization ID, a project slug and the signing policy slu
 
 ## 5. Each signed release
 
-1. In `Source\USB-Coder.cs`, raise both `AssemblyVersion` and `AssemblyFileVersion`, for example to `1.9.2.0`. Commit and push.
-2. Tag the release and push the tag, for example `git tag v1.9.2`, then `git push origin v1.9.2`.
+1. In `Source\USB-Coder.cs`, raise both `AssemblyVersion` and `AssemblyFileVersion`, for example to `2.0.1.0`. Commit and push.
+2. Tag the release and push the tag, for example `git tag v2.0.1`, then `git push origin v2.0.1`.
 3. GitHub Actions builds and checks Po and sends it to SignPath. Approve the request on the SignPath website within an hour. If you miss it, re-run the workflow.
 4. The signed app appears on a draft release named after the tag. Check it, then publish it. People with Po 1.9.1 or newer get it with right-click > Check for updates...
 
